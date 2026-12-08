@@ -1,0 +1,18 @@
+# Local case-study PDF (not part of the submission repo)
+caso_candidato_devops_datos_ia.pdf
+
+# Terraform (all envs under infra/terraform/)
+.terraform/
+.plugin-cache/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+*.tfvars
+!*.tfvars.example

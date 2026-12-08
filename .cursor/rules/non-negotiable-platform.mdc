@@ -1,0 +1,32 @@
+---
+description: Case study section 4 — security, compliance, and reliability constraints for Almacenes de Platino platform work
+alwaysApply: true
+---
+
+# Non-negotiable security, compliance & reliability
+
+All architecture, IaC, Kubernetes, CI/CD, and observability proposals for this repository must satisfy these rules.
+
+## Zero static secrets
+
+Use workload identity (EKS Pod Identity). Secrets live in a Secrets Manager with automatic rotation, accessible **only** by the LLM Gateway.
+
+## Zero public exposure
+
+Databases, vector indexes, and vLLM inference endpoints must live in isolated private subnets with no public IPs.
+
+## Zero PII in telemetry
+
+No Personally Identifiable Information in logs, traces, or metrics.
+
+## Compliance
+
+Must satisfy **LFPDPPP** (Mexican data privacy) and **PCI-DSS** (proprietary credit card context), including a clear justification for the chosen cloud region.
+
+## High availability
+
+**99.9% uptime**, surviving single Availability Zone (AZ) failures and external LLM provider outages. Multi-region Disaster Recovery is out of scope beyond a brief note.
+
+## Safe weekly releases
+
+Frequent weekly updates gated by automated quality, safety, and auditability checks.

@@ -1,0 +1,135 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: [alertmanager.observability.svc:9093]
+    rule_files:
+      - /etc/prometheus/rules/gpu.yml
+    scrape_configs:
+      - job_name: vllm-baseline
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [inference]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: vllm-baseline.*
+          - source_labels: [__meta_kubernetes_pod_ip]
+            target_label: __address__
+            regex: (.+)
+            replacement: $1:8000
+        metrics_path: /metrics
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      serviceAccountName: prometheus
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.54.1
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --web.enable-lifecycle
+          ports:
+            - containerPort: 9090
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+            - name: rules
+              mountPath: /etc/prometheus/rules
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: rules
+          configMap:
+            name: prometheus-alert-rules
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-alert-rules
+data:
+  gpu.yml: |
+    groups:
+      - name: gpu-inference
+        rules:
+          - alert: VllmTtftP95High
+            expr: histogram_quantile(0.95, sum(rate(vllm_time_to_first_token_seconds_bucket{app=~"vllm-baseline.*"}[5m])) by (le)) > 0.4
+            for: 5m
+            labels:
+              severity: page
+              slo: gpu-inference
+          - alert: VllmQueueSaturated
+            expr: sum(vllm:num_requests_waiting{app=~"vllm-baseline.*"}) > 5
+            for: 5m
+            labels:
+              severity: page
+              slo: gpu-inference
+          - alert: VllmKvPressure
+            expr: avg(vllm:kv_cache_usage_perc{app=~"vllm-baseline.*"}) > 0.8
+            for: 10m
+            labels:
+              severity: ticket
+              slo: gpu-inference
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: platino-prometheus-ohio
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: platino-prometheus-ohio
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: platino-prometheus-ohio
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: observability
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+spec:
+  selector:
+    app: prometheus
+  ports:
+    - port: 9090
+      targetPort: 9090

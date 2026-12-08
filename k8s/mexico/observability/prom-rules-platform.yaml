@@ -1,0 +1,62 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: platino-platform-slo
+  labels:
+    platino.io/slo: platform
+spec:
+  groups:
+    - name: pipelines
+      rules:
+        - alert: PipelineLagPage
+          expr: platino_pipeline_lag_seconds > 1800
+          for: 10m
+          labels:
+            severity: page
+            slo: pipelines
+          annotations:
+            summary: CDC/dbt lag above 30 minutes
+        - alert: PipelineLagTicket
+          expr: platino_pipeline_lag_seconds > 900 and platino_pipeline_lag_seconds <= 1800
+          for: 15m
+          labels:
+            severity: ticket
+            slo: pipelines
+          annotations:
+            summary: Pipeline lag between 15 and 30 minutes
+    - name: retrieval
+      rules:
+        - alert: VectorLatencyTicket
+          expr: platino_vector_query_latency_p95_seconds > 0.8
+          for: 15m
+          labels:
+            severity: ticket
+            slo: retrieval
+          annotations:
+            summary: Vector query P95 above 800ms
+        - alert: VectorAvailabilityPage
+          expr: platino_vector_query_success_ratio < 0.9
+          for: 5m
+          labels:
+            severity: page
+            slo: retrieval
+          annotations:
+            summary: Vector query success ratio dropped
+    - name: agents
+      rules:
+        - alert: Gateway5xxPage
+          expr: sum(rate(http_requests_total{app="llm-gateway",status=~"5.."}[5m])) / sum(rate(http_requests_total{app="llm-gateway"}[5m])) > 0.02
+          for: 5m
+          labels:
+            severity: page
+            slo: agents
+          annotations:
+            summary: Gateway 5xx rate above 2%
+        - alert: GatewayTtftTicket
+          expr: histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{app="llm-gateway"}[5m])) by (le)) > 1.2
+          for: 15m
+          labels:
+            severity: ticket
+            slo: agents
+          annotations:
+            summary: Gateway TTFT P95 above 1.2s

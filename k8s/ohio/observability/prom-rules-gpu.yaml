@@ -1,0 +1,34 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: platino-gpu-slo
+  labels:
+    platino.io/slo: gpu-inference
+spec:
+  groups:
+    - name: gpu-inference
+      rules:
+        - alert: VllmTtftP95High
+          expr: histogram_quantile(0.95, sum(rate(vllm_time_to_first_token_seconds_bucket{app=~"vllm-baseline.*"}[5m])) by (le)) > 0.4
+          for: 5m
+          labels:
+            severity: page
+            slo: gpu-inference
+          annotations:
+            summary: Baseline TTFT P95 above 400ms
+        - alert: VllmQueueSaturated
+          expr: sum(vllm:num_requests_waiting{app=~"vllm-baseline.*"}) > 5
+          for: 5m
+          labels:
+            severity: page
+            slo: gpu-inference
+          annotations:
+            summary: Waiting requests high while burst at max
+        - alert: VllmKvPressure
+          expr: avg(vllm:kv_cache_usage_perc{app=~"vllm-baseline.*"}) > 0.8
+          for: 10m
+          labels:
+            severity: ticket
+            slo: gpu-inference
+          annotations:
+            summary: KV cache pressure; monitor burst scale

@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ../../observability
+  - mock-vllm.yaml
+patches:
+  - target:
+      kind: ConfigMap
+      name: llm-gateway-routing
+    patch: |
+      - op: replace
+        path: /data/VLLM_OHIO_AZ_A
+        value: "http://vllm-mock.inference.svc.cluster.local:8000"
+      - op: replace
+        path: /data/VLLM_OHIO_AZ_B
+        value: "http://vllm-mock.inference.svc.cluster.local:8000"

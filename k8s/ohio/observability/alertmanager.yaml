@@ -1,0 +1,82 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+data:
+  alertmanager.yml: |
+    route:
+      receiver: ticket-email
+      group_by: [alertname, slo]
+      routes:
+        - matchers:
+            - severity = page
+          receiver: sns-page
+        - matchers:
+            - severity = ticket
+          receiver: ticket-email
+    receivers:
+      - name: sns-page
+        sns_configs:
+          - topic_arn: PAGE_SNS_TOPIC_ARN
+            sigv4:
+              region: mx-central-1
+      - name: ticket-email
+        email_configs:
+          - to: platform-ticket@platino.local
+            send_resolved: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sre-alerting-ids
+data:
+  PAGE_SNS_TOPIC_ARN: arn:aws:sns:mx-central-1:123456789012:platino-prd-sre-page
+  TICKET_EMAIL: platform-ticket@platino.local
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alertmanager
+  template:
+    metadata:
+      labels:
+        app: alertmanager
+    spec:
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.27.0
+          env:
+            - name: PAGE_SNS_TOPIC_ARN
+              valueFrom:
+                configMapKeyRef:
+                  name: sre-alerting-ids
+                  key: PAGE_SNS_TOPIC_ARN
+          command:
+            - /bin/sh
+            - -ec
+            - sed "s|PAGE_SNS_TOPIC_ARN|${PAGE_SNS_TOPIC_ARN}|g" /etc/alertmanager/alertmanager.yml > /tmp/am.yml && exec /bin/alertmanager --config.file=/tmp/am.yml
+          ports:
+            - containerPort: 9093
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alertmanager
+      volumes:
+        - name: config
+          configMap:
+            name: alertmanager-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+spec:
+  selector:
+    app: alertmanager
+  ports:
+    - port: 9093
+      targetPort: 9093

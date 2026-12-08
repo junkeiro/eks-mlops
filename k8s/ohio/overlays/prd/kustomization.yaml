@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ../../observability
+  - vllm-baseline-a.yaml
+  - vllm-baseline-b.yaml
+  - pdb-baseline.yaml
+patches:
+  - target:
+      kind: ConfigMap
+      name: vllm-weights
+    patch: |
+      - op: replace
+        path: /data/WEIGHTS_S3_PREFIX
+        value: s3://platino-prd-model-artifacts-us-east-2/llama-8b-fp8/

@@ -1,0 +1,5 @@
+aws_region             = "mx-central-1"
+gpu_region             = "us-east-2"
+backend_region         = "mx-central-1"
+provisioner_role_arn   = "arn:aws:iam::123456789012:role/github-oidc-terraform"
+vpc_cidr               = "10.48.0.0/16"

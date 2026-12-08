@@ -1,0 +1,90 @@
+# Prd zone-a baseline vLLM Rollout (Ohio). Requires Argo Rollouts CRD + Pod Identity SA vllm.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: vllm-baseline-a
+  namespace: inference
+  labels:
+    app: vllm-baseline-a
+    platino.io/pool: gpu-baseline
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vllm-baseline-a
+  strategy:
+    canary:
+      steps:
+        - setWeight: 100
+  template:
+    metadata:
+      labels:
+        app: vllm-baseline-a
+        platino.io/pool: gpu-baseline
+        platino.io/zone: a
+        app.kubernetes.io/part-of: vllm-serving
+    spec:
+      serviceAccountName: vllm
+      terminationGracePeriodSeconds: 90
+      nodeSelector:
+        platino.io/node-pool: gpu-baseline
+        platino.io/zone: a
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      initContainers:
+        - name: weights-init
+          image: amazon/aws-cli:2.17.0
+          env:
+            - name: WEIGHTS_S3_PREFIX
+              value: s3://platino-prd-model-artifacts-us-east-2/llama-8b-fp8/
+            - name: AWS_REGION
+              value: us-east-2
+          command:
+            - /bin/sh
+            - -ec
+            - test -f /weights/.ready || aws s3 cp "$WEIGHTS_S3_PREFIX" /weights/ --recursive --region "$AWS_REGION" && touch /weights/.ready
+          volumeMounts:
+            - name: weights
+              mountPath: /weights
+      containers:
+        - name: vllm
+          image: 123456789012.dkr.ecr.us-east-2.amazonaws.com/vllm/inference:8b-fp8-v1
+          args:
+            - --model
+            - /weights/llama-3.1-8b-fp8
+            - --max-model-len
+            - "4096"
+            - --quantization
+            - fp8
+            - --shutdown-timeout
+            - "75"
+            - --port
+            - "8000"
+            - --disable-log-requests
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+            requests:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: weights
+              mountPath: /weights
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 15"]
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+      volumes:
+        - name: weights
+          hostPath:
+            path: /var/lib/platino/vllm-weights
+            type: DirectoryOrCreate

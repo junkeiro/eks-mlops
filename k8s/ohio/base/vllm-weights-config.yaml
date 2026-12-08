@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vllm-weights
+  namespace: inference
+data:
+  WEIGHTS_S3_PREFIX: s3://platino-stg-model-artifacts-us-east-2/llama-8b-fp8/
+  AWS_REGION: us-east-2

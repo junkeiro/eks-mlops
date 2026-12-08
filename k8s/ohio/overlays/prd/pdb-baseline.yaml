@@ -1,0 +1,10 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: vllm-baseline
+  namespace: inference
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      platino.io/pool: gpu-baseline

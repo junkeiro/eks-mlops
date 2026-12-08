@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-gateway-routing
+  namespace: llm-gateway
+data:
+  VLLM_OHIO_AZ_A: "https://vllm-az-a.inference.ohio.platino.internal:8000"
+  VLLM_OHIO_AZ_B: "https://vllm-az-b.inference.ohio.platino.internal:8000"
+  CACHE_ACL_KEY_PREFIX: "model|prompt|tools|acl"
+  PAN_REDACT: "enabled"

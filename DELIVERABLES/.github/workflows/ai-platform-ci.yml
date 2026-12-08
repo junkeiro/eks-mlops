@@ -1,0 +1,95 @@
+name: ai-platform-ci
+on:
+  pull_request:
+  push:
+    branches: [master]
+    paths-ignore: ["gitops/**"]
+  schedule:
+    - cron: "0 13 * * 1"
+permissions:
+  contents: read
+concurrency:
+  group: ai-platform-${{ github.ref }}
+env:
+  AWS_REGION: mx-central-1
+  JSON_MIN: "0.98"
+  FAITH_MIN: "0.85"
+  TTFT_P95_MAX_MS: "400"
+jobs:
+  checkov:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: infra/terraform
+          framework: terraform
+          soft_fail: false
+          download_external_modules: false
+          skip_results_upload: true
+  pin-stg:
+    needs: checkov
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - run: set -euo pipefail; p=$(git rev-parse HEAD:prompts); w=$(git rev-parse HEAD:models); i=$(tr -d '[:space:]' < models/IMAGE_DIGEST); echo "$i" | grep -Eq '^sha256:[0-9a-f]{64}$'; mkdir -p gitops; printf 'sha: %s\nprompt: %s\nweights: %s\nimage: %s\n' "$GITHUB_SHA" "$p" "$w" "$i" > gitops/stg-pin.yaml; git config user.email ci@platino.local; git config user.name platino-ci; git add gitops/stg-pin.yaml; git diff --cached --quiet && exit 0; git commit -m "chore: pin staging bundle"; git push
+  promote:
+    needs: checkov
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: pin
+        run: set -euo pipefail; i=$(awk '/^image:/{print $2}' gitops/stg-pin.yaml); echo "$i" | grep -Eq '^sha256:[0-9a-f]{64}$'; s=$(awk '/^sha:/{print $2}' gitops/stg-pin.yaml); p=$(awk '/^prompt:/{print $2}' gitops/stg-pin.yaml); w=$(awk '/^weights:/{print $2}' gitops/stg-pin.yaml); test -n "$s" && test -n "$p" && test -n "$w"; printf 'image=%s\nsha=%s\nprompt=%s\nweights=%s\n' "$i" "$s" "$p" "$w" >> "$GITHUB_OUTPUT"
+      - uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: ${{ vars.ECR_REGISTRY }}/vllm@${{ steps.pin.outputs.image }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - run: |
+          set -euo pipefail
+          SHA="${{ steps.pin.outputs.sha }}"; PROMPT="${{ steps.pin.outputs.prompt }}"; WEIGHTS="${{ steps.pin.outputs.weights }}"; IMAGE="${{ steps.pin.outputs.image }}"
+          id=$(aws codebuild start-build --project-name platino-dbt-contracts --query 'build.id' --output text)
+          okcb=0
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            st=$(aws codebuild batch-get-builds --ids "$id" --query 'builds[0].buildStatus' --output text)
+            if [ "$st" = SUCCEEDED ]; then okcb=1; break; fi
+            case "$st" in FAILED|FAULT|STOPPED|TIMED_OUT) echo "$st"; exit 1;; esac
+            sleep 20
+          done
+          [ "$okcb" = 1 ]
+          nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")
+          printf 'nonce: %s\nsha: %s\nprompt: %s\nweights: %s\nimage: %s\n' "$nonce" "$SHA" "$PROMPT" "$WEIGHTS" "$IMAGE" | aws s3 cp - "s3://platino-eval-mx-central-1/triggers/${SHA}"
+          okv=0
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            if aws s3 cp "s3://platino-eval-mx-central-1/summaries/${SHA}.json" s.json 2>/dev/null; then
+              NONCE="$nonce" SHA="$SHA" PROMPT="$PROMPT" WEIGHTS="$WEIGHTS" IMAGE="$IMAGE" python -c "import json,os,sys;a={'cases','json_valid_rate','faithfulness','ttft_p95_ms','sha','prompt','weights','image','nonce'};exec('try:\\n s=json.load(open(\\\"s.json\\\"))\\nexcept Exception:\\n print(\\\"bad-json\\\");sys.exit(1)');ok=set(s)==a and not any(isinstance(v,(dict,list)) for v in s.values()) and s['nonce']==os.environ['NONCE'] and s['sha']==os.environ['SHA'] and s['prompt']==os.environ['PROMPT'] and s['weights']==os.environ['WEIGHTS'] and s['image']==os.environ['IMAGE'] and s['cases']>=300 and s['json_valid_rate']>=float(os.environ['JSON_MIN']) and s['faithfulness']>=float(os.environ['FAITH_MIN']) and s['ttft_p95_ms']<=int(os.environ['TTFT_P95_MAX_MS']);print('eval' if not ok else 'ok');sys.exit(1 if not ok else 0)" && okv=1 && break
+            fi
+            sleep 20
+          done
+          [ "$okv" = 1 ]
+          git config user.email ci@platino.local && git config user.name platino-ci
+          if [ -f gitops/prd-pin.yaml ]; then cp gitops/prd-pin.yaml gitops/prd-pin.prev.yaml; else printf 'absent: true\n' > gitops/prd-pin.prev.yaml; fi
+          printf 'sha: %s\nprompt: %s\nweights: %s\nimage: %s\nstrategy: shadow-then-canary\nrollback: auto\n' "$SHA" "$PROMPT" "$WEIGHTS" "$IMAGE" > gitops/prd-pin.yaml
+          git add gitops/prd-pin.yaml gitops/prd-pin.prev.yaml && git commit -m "chore: promote candidate" && git push
+          okr=0
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            if aws s3 cp "s3://platino-eval-mx-central-1/rollout-status/${SHA}.json" roll.json 2>/dev/null; then
+              NONCE="$nonce" SHA="$SHA" python -c "import json,os,sys;s=json.load(open('roll.json'));a={'result','sha','prompt','weights','image','nonce'};sys.exit(0 if set(s)==a and s['result']=='stable' and s['nonce']==os.environ['NONCE'] and s['sha']==os.environ['SHA'] and not any(isinstance(v,(dict,list)) for v in s.values()) else 1)" && okr=1 && break
+            fi
+            sleep 20
+          done
+          if [ "$okr" != 1 ]; then
+            if grep -q '^absent: true$' gitops/prd-pin.prev.yaml; then git rm -f gitops/prd-pin.yaml; else cp gitops/prd-pin.prev.yaml gitops/prd-pin.yaml; git add gitops/prd-pin.yaml; fi
+            git commit -m "chore: revert rejected bundle" && git push && exit 1
+          fi
